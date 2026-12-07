@@ -8,34 +8,38 @@
 <body>
     <div>ZEC/USDT: <span id="zec">...</span></div>
     <div>BTC/USDT: <span id="btc">...</span></div>
-    <div>USDT/BRL: <span id="brl">...</span></div>
-    <div>MXRF11: R$ <span id="mxrf">...</span></div>
+    <div>USDT/BRL: R$ <span id="brl">...</span></div>
+    <div>MXRF11/BRL: R$ <span id="mxrf11">...</span></div>
+    <div>DEVA11/BRL: R$ <span id="deva11">...</span></div>
+    <div>TGAR11/BRL: R$ <span id="tgar11">...</span></div>
+    <div>XAU/USDT: <span id="xau">...</span></div>
+    <div>OTIS/USDT: <span id="otis">...</span></div>
+    <div>NVDA/USDT: <span id="nvda">...</span></div>
+    <div>AMD/USDT: <span id="amd">...</span></div>
 
     <script>
-        const elZec = document.getElementById('zec');
-        const elBtc = document.getElementById('btc');
-        const elBrl = document.getElementById('brl');
-        const elMxrf = document.getElementById('mxrf');
+        const elementos = {
+            zec: document.getElementById('zec'),
+            btc: document.getElementById('btc'),
+            brl: document.getElementById('brl'),
+            mxrf11: document.getElementById('mxrf11'),
+            deva11: document.getElementById('deva11'),
+            tgar11: document.getElementById('tgar11'),
+            xau: document.getElementById('xau'),
+            otis: document.getElementById('otis'),
+            nvda: document.getElementById('nvda'),
+            amd: document.getElementById('amd')
+        };
 
-        const formatUsdt = new Intl.NumberFormat('pt-BR', {
+        const formatador = new Intl.NumberFormat('pt-BR', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
         });
 
-        const formatBrl = new Intl.NumberFormat('pt-BR', {
-            minimumFractionDigits: 4,
-            maximumFractionDigits: 4
-        });
-
-        const formatMxrf = new Intl.NumberFormat('pt-BR', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        });
-
-        // Controle de WebSocket para atualização instantânea de cripto
+        // Endpoints WebSocket da Binance para atualização instantânea das criptos
         const wsUrls = [
-            'wss://data-stream.binance.vision/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker',
-            'wss://stream.binance.com:9443/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker'
+            'wss://data-stream.binance.vision/stream?streams=zecusdt@ticker/btcusdt@ticker/usdtbrl@ticker',
+            'wss://stream.binance.com:9443/stream?streams=zecusdt@ticker/btcusdt@ticker/usdtbrl@ticker'
         ];
         let wsIndex = 0;
         let ws = null;
@@ -63,22 +67,16 @@
         }
 
         /**
-         * Atualiza os valores das criptomoedas na tela.
+         * Atualiza o texto de um ativo na tela caso o valor seja válido.
          */
-        function atualizarTelaCripto(zec, btc, brl) {
-            if (Number.isFinite(zec) && zec > 0) {
-                elZec.textContent = formatUsdt.format(zec);
-            }
-            if (Number.isFinite(btc) && btc > 0) {
-                elBtc.textContent = formatUsdt.format(btc);
-            }
-            if (Number.isFinite(brl) && brl > 0) {
-                elBrl.textContent = formatBrl.format(brl);
+        function definirValor(chave, preco) {
+            if (Number.isFinite(preco) && preco > 0 && elementos[chave]) {
+                elementos[chave].textContent = formatador.format(preco);
             }
         }
 
         /**
-         * Conecta ao WebSocket da Binance com reconexão automática e alternância de endpoint.
+         * Conecta ao WebSocket da Binance com reconexão automática e fallback.
          */
         function conectarWebSocket() {
             if (wsReconnectTimer) {
@@ -106,9 +104,9 @@
                         if (!Number.isFinite(preco) || preco <= 0) return;
 
                         lastWsUpdate = Date.now();
-                        if (ticker.s === 'ZECUSDT') atualizarTelaCripto(preco, NaN, NaN);
-                        if (ticker.s === 'BTCUSDT') atualizarTelaCripto(NaN, preco, NaN);
-                        if (ticker.s === 'USDTBRL') atualizarTelaCripto(NaN, NaN, preco);
+                        if (ticker.s === 'ZECUSDT') definirValor('zec', preco);
+                        if (ticker.s === 'BTCUSDT') definirValor('btc', preco);
+                        if (ticker.s === 'USDTBRL') definirValor('brl', preco);
                     } catch (e) {
                         // Ignora mensagens inválidas
                     }
@@ -129,7 +127,7 @@
         }
 
         /**
-         * Busca preços de cripto via REST (corrida entre endpoints da Binance com fallback CoinGecko).
+         * Busca ZEC/USDT, BTC/USDT e USDT/BRL via REST (Binance com fallback CoinGecko).
          */
         async function buscarCriptoRest() {
             const binanceUrls = [
@@ -146,22 +144,18 @@
                     })
                 );
 
-                let zec = NaN, btc = NaN, brl = NaN;
                 for (const item of dados) {
-                    if (item.symbol === 'ZECUSDT') zec = parseFloat(item.price);
-                    if (item.symbol === 'BTCUSDT') btc = parseFloat(item.price);
-                    if (item.symbol === 'USDTBRL') brl = parseFloat(item.price);
+                    if (item.symbol === 'ZECUSDT') definirValor('zec', parseFloat(item.price));
+                    if (item.symbol === 'BTCUSDT') definirValor('btc', parseFloat(item.price));
+                    if (item.symbol === 'USDTBRL') definirValor('brl', parseFloat(item.price));
                 }
-                atualizarTelaCripto(zec, btc, brl);
             } catch (erroBinance) {
-                // Fallback para CoinGecko caso ambos os endpoints da Binance falhem
                 try {
                     const cgUrl = 'https://api.coingecko.com/api/v3/simple/price?ids=zcash,bitcoin,tether&vs_currencies=usd,brl';
                     const dados = await fetchComTimeout(cgUrl, 3000);
-                    const zec = dados.zcash ? parseFloat(dados.zcash.usd) : NaN;
-                    const btc = dados.bitcoin ? parseFloat(dados.bitcoin.usd) : NaN;
-                    const brl = dados.tether ? parseFloat(dados.tether.brl) : NaN;
-                    atualizarTelaCripto(zec, btc, brl);
+                    if (dados.zcash) definirValor('zec', parseFloat(dados.zcash.usd));
+                    if (dados.bitcoin) definirValor('btc', parseFloat(dados.bitcoin.usd));
+                    if (dados.tether) definirValor('brl', parseFloat(dados.tether.brl));
                 } catch (erroCg) {
                     // Mantém o último valor válido
                 }
@@ -169,9 +163,9 @@
         }
 
         /**
-         * Extrai regularMarketPrice de respostas da Brapi ou do Yahoo Finance.
+         * Extrai regularMarketPrice de respostas da Brapi ou do Yahoo Finance v8.
          */
-        function extrairPrecoMxrf(dados) {
+        function extrairPrecoMercado(dados) {
             let preco = NaN;
             if (dados && dados.results && dados.results[0] && dados.results[0].regularMarketPrice != null) {
                 preco = parseFloat(dados.results[0].regularMarketPrice);
@@ -179,43 +173,113 @@
                 preco = parseFloat(dados.chart.result[0].meta.regularMarketPrice);
             }
             if (!Number.isFinite(preco) || preco <= 0) {
-                throw new Error('Preço MXRF11 inválido');
+                throw new Error('Preço inválido');
             }
             return preco;
         }
 
         /**
-         * Busca MXRF11 correndo todas as fontes em paralelo com cache-busting e timeout de 5s.
+         * Gera URLs de proxies CORS para um símbolo do Yahoo Finance v8 chart.
          */
-        async function atualizarCotacaoMxrf() {
-            const ts = Date.now();
-            const yahooUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/MXRF11.SA?_=' + ts;
+        function gerarFontesYahoo(simbolo, ts) {
+            const yahooUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(simbolo) + '?_=' + ts;
             const yahooEncoded = encodeURIComponent(yahooUrl);
-
-            const fontes = [
-                'https://brapi.dev/api/quote/MXRF11?_=' + ts,
+            return [
                 'https://api.allorigins.win/raw?url=' + yahooEncoded,
                 'https://corsproxy.io/?url=' + yahooEncoded,
                 'https://api.codetabs.com/v1/proxy?quest=' + yahooEncoded
+            ];
+        }
+
+        /**
+         * Busca cotação de um FII brasileiro (Brapi + Yahoo Finance via proxies CORS).
+         */
+        async function atualizarFii(ticker, chaveElemento) {
+            const ts = Date.now();
+            const fontes = [
+                'https://brapi.dev/api/quote/' + ticker + '?_=' + ts,
+                ...gerarFontesYahoo(ticker + '.SA', ts)
             ];
 
             try {
                 const preco = await Promise.any(
                     fontes.map(async (url) => {
                         const dados = await fetchComTimeout(url, 5000);
-                        return extrairPrecoMxrf(dados);
+                        return extrairPrecoMercado(dados);
                     })
                 );
-                elMxrf.textContent = formatMxrf.format(preco);
+                definirValor(chaveElemento, preco);
             } catch (erro) {
-                // Mantém o último valor válido em caso de falha geral
+                // Mantém o último valor válido
             }
+        }
+
+        /**
+         * Busca cotação do ouro (XAU/USDT) via Yahoo Finance (XAUUSD=X / GC=F) com fallback PAXGUSDT na Binance.
+         */
+        async function atualizarXau() {
+            const ts = Date.now();
+            const fontesYahoo = [
+                ...gerarFontesYahoo('XAUUSD=X', ts),
+                ...gerarFontesYahoo('GC=F', ts)
+            ];
+
+            try {
+                const preco = await Promise.any(
+                    fontesYahoo.map(async (url) => {
+                        const dados = await fetchComTimeout(url, 5000);
+                        return extrairPrecoMercado(dados);
+                    })
+                );
+                definirValor('xau', preco);
+            } catch (erroYahoo) {
+                // Fallback para PAXGUSDT na API da Binance
+                try {
+                    const dados = await fetchComTimeout('https://data-api.binance.vision/api/v3/ticker/price?symbol=PAXGUSDT', 5000);
+                    definirValor('xau', parseFloat(dados.price));
+                } catch (erroBinance) {
+                    // Mantém o último valor válido
+                }
+            }
+        }
+
+        /**
+         * Busca cotação de uma ação americana em USD (referência 1:1 USDT) via Yahoo Finance.
+         */
+        async function atualizarAcaoUs(ticker, chaveElemento) {
+            const ts = Date.now();
+            const fontes = gerarFontesYahoo(ticker, ts);
+
+            try {
+                const preco = await Promise.any(
+                    fontes.map(async (url) => {
+                        const dados = await fetchComTimeout(url, 5000);
+                        return extrairPrecoMercado(dados);
+                    })
+                );
+                definirValor(chaveElemento, preco);
+            } catch (erro) {
+                // Mantém o último valor válido
+            }
+        }
+
+        /**
+         * Atualiza todos os ativos de mercado tradicional (FIIs, Ouro e Ações US).
+         */
+        function atualizarMercadosTradicionais() {
+            atualizarFii('MXRF11', 'mxrf11');
+            atualizarFii('DEVA11', 'deva11');
+            atualizarFii('TGAR11', 'tgar11');
+            atualizarXau();
+            atualizarAcaoUs('OTIS', 'otis');
+            atualizarAcaoUs('NVDA', 'nvda');
+            atualizarAcaoUs('AMD', 'amd');
         }
 
         // Inicialização imediata
         conectarWebSocket();
         buscarCriptoRest();
-        atualizarCotacaoMxrf();
+        atualizarMercadosTradicionais();
 
         // Backup REST a cada 2s caso o WebSocket fique silencioso por mais de 3s
         setInterval(() => {
@@ -224,8 +288,8 @@
             }
         }, 2000);
 
-        // Atualização do MXRF11 a cada 10s
-        setInterval(atualizarCotacaoMxrf, 10000);
+        // Atualização de FIIs, XAU e Ações US a cada 10s
+        setInterval(atualizarMercadosTradicionais, 10000);
     </script>
 </body>
 </html>
