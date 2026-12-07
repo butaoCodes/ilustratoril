@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cotações</title>
+</head>
+<body>
+    <!-- Exibição pura apenas com os três pares solicitados -->
+    <div>ZEC/USDT: <span id="zec">...</span></div>
+    <div>BTC/USDT: <span id="btc">...</span></div>
+    <div>USDT/BRL: <span id="brl">...</span></div>
+
+    <script>
+        // Referências aos elementos de texto
+        const elZec = document.getElementById('zec');
+        const elBtc = document.getElementById('btc');
+        const elBrl = document.getElementById('brl');
+
+        // Formatadores numéricos no padrão pt-BR
+        const formatUsdt = new Intl.NumberFormat('pt-BR', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+
+        const formatBrl = new Intl.NumberFormat('pt-BR', {
+            minimumFractionDigits: 4,
+            maximumFractionDigits: 4
+        });
+
+        // Estado para controlar conexão WebSocket de fallback
+        let ws = null;
+        let wsAtivo = false;
+
+        /**
+         * Atualiza os valores na tela aplicando a formatação adequada.
+         * @param {number|null} zec - Preço de ZEC/USDT
+         * @param {number|null} btc - Preço de BTC/USDT
+         * @param {number|null} brl - Preço de USDT/BRL
+         */
+        function atualizarTela(zec, btc, brl) {
+            if (zec !== null && !isNaN(zec)) {
+                elZec.textContent = formatUsdt.format(zec);
+            }
+            if (btc !== null && !isNaN(btc)) {
+                elBtc.textContent = formatUsdt.format(btc);
+            }
+            if (brl !== null && !isNaN(brl)) {
+                elBrl.textContent = formatBrl.format(brl);
+            }
+        }
+
+        /**
+         * Busca principal via API REST pública da Binance.
+         */
+        async function buscarBinanceRest() {
+            const url = 'https://api.binance.com/api/v3/ticker/price?symbols=%5B%22ZECUSDT%22,%22BTCUSDT%22,%22USDTBRL%22%5D';
+            const resposta = await fetch(url);
+            if (!resposta.ok) {
+                throw new Error('Falha na API REST da Binance');
+            }
+            const dados = await resposta.json();
+            let zec = null, btc = null, brl = null;
+
+            for (const item of dados) {
+                if (item.symbol === 'ZECUSDT') zec = parseFloat(item.price);
+                if (item.symbol === 'BTCUSDT') btc = parseFloat(item.price);
+                if (item.symbol === 'USDTBRL') brl = parseFloat(item.price);
+            }
+
+            atualizarTela(zec, btc, brl);
+        }
+
+        /**
+         * Fallback via API pública da CoinGecko caso a Binance REST falhe.
+         */
+        async function buscarCoinGecko() {
+            const url = 'https://api.coingecko.com/api/v3/simple/price?ids=zcash,bitcoin,tether&vs_currencies=usd,brl';
+            const resposta = await fetch(url);
+            if (!resposta.ok) {
+                throw new Error('Falha na API da CoinGecko');
+            }
+            const dados = await resposta.json();
+            const zec = dados.zcash ? parseFloat(dados.zcash.usd) : null;
+            const btc = dados.bitcoin ? parseFloat(dados.bitcoin.usd) : null;
+            const brl = dados.tether ? parseFloat(dados.tether.brl) : null;
+
+            atualizarTela(zec, btc, brl);
+        }
+
+        /**
+         * Fallback via WebSocket da Binance caso as requisições REST sejam bloqueadas.
+         */
+        function iniciarBinanceWebSocket() {
+            if (wsAtivo) return;
+            try {
+                wsAtivo = true;
+                ws = new WebSocket('wss://stream.binance.com:9443/stream?streams=zecusdt@ticker/btcusdt@ticker/usdtbrl@ticker');
+
+                ws.onmessage = function (evento) {
+                    try {
+                        const mensagem = JSON.parse(evento.data);
+                        const ticker = mensagem.data;
+                        if (!ticker || !ticker.s || !ticker.c) return;
+
+                        const preco = parseFloat(ticker.c);
+                        if (ticker.s === 'ZECUSDT') atualizarTela(preco, null, null);
+                        if (ticker.s === 'BTCUSDT') atualizarTela(null, preco, null);
+                        if (ticker.s === 'USDTBRL') atualizarTela(null, null, preco);
+                    } catch (e) {
+                        // Ignora pacotes malformados
+                    }
+                };
+
+                ws.onerror = function () {
+                    wsAtivo = false;
+                };
+
+                ws.onclose = function () {
+                    wsAtivo = false;
+                };
+            } catch (erro) {
+                wsAtivo = false;
+            }
+        }
+
+        /**
+         * Orquestra a atualização periódica com fallback automático.
+         */
+        async function atualizarCotacoes() {
+            try {
+                await buscarBinanceRest();
+            } catch (erroBinance) {
+                iniciarBinanceWebSocket();
+                try {
+                    await buscarCoinGecko();
+                } catch (erroGecko) {
+                    // Mantém o último valor válido ou "..." em caso de falha total de rede
+                }
+            }
+        }
+
+        // Primeira busca imediata e atualização automática a cada 3 segundos
+        atualizarCotacoes();
+        setInterval(atualizarCotacoes, 3000);
+    </script>
+</body>
+</html>
