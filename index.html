@@ -6,19 +6,31 @@
     <title>Cotações</title>
 </head>
 <body>
-    <!-- Exibição pura apenas com os três pares solicitados -->
+    <!-- Exibição pura apenas com os quatro ativos solicitados -->
     <div>ZEC/USDT: <span id="zec">...</span></div>
     <div>BTC/USDT: <span id="btc">...</span></div>
     <div>USDT/BRL: <span id="brl">...</span></div>
+    <div>MXRF11: R$ <span id="mxrf">...</span></div>
 
     <script>
         // Referências aos elementos de texto
         const elZec = document.getElementById('zec');
         const elBtc = document.getElementById('btc');
         const elBrl = document.getElementById('brl');
+        const elMxrf = document.getElementById('mxrf');
 
         // Formatadores numéricos no padrão pt-BR
         const formatUsdt = new Intl.NumberFormat('pt-BR', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+
+        const formatBrl = new Intl.NumberFormat('pt-BR', {
+            minimumFractionDigits: 4,
+            maximumFractionDigits: 4
+        });
+
+        const formatMxrf = new Intl.NumberFormat('pt-BR', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
         });
@@ -125,24 +137,80 @@
         }
 
         /**
-         * Orquestra a atualização periódica com fallback automático.
+         * Atualiza o valor de MXRF11 na tela.
+         * @param {number|null} valor - Preço do FII MXRF11 em BRL
          */
-        async function atualizarCotacoes() {
+        function atualizarTelaMxrf(valor) {
+            if (valor !== null && !isNaN(valor)) {
+                elMxrf.textContent = formatMxrf.format(valor);
+            }
+        }
+
+        /**
+         * Busca principal do MXRF11 via Brapi.
+         */
+        async function buscarMxrfBrapi() {
+            const resposta = await fetch('https://brapi.dev/api/quote/MXRF11');
+            if (!resposta.ok) {
+                throw new Error('Falha na API Brapi');
+            }
+            const dados = await resposta.json();
+            const preco = dados && dados.results && dados.results[0]
+                ? parseFloat(dados.results[0].regularMarketPrice)
+                : NaN;
+
+            if (isNaN(preco)) {
+                throw new Error('Preço inválido na Brapi');
+            }
+            atualizarTelaMxrf(preco);
+        }
+
+        /**
+         * Fallback do MXRF11 via Yahoo Finance usando um proxy CORS.
+         * @param {string} proxyBase - Prefixo da URL do proxy CORS
+         */
+        async function buscarMxrfYahooComProxy(proxyBase) {
+            const yahooUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/MXRF11.SA';
+            const resposta = await fetch(proxyBase + encodeURIComponent(yahooUrl));
+            if (!resposta.ok) {
+                throw new Error('Falha no proxy CORS para Yahoo Finance');
+            }
+            const dados = await resposta.json();
+            const preco = dados && dados.chart && dados.chart.result && dados.chart.result[0] && dados.chart.result[0].meta
+                ? parseFloat(dados.chart.result[0].meta.regularMarketPrice)
+                : NaN;
+
+            if (isNaN(preco)) {
+                throw new Error('Preço inválido no Yahoo Finance');
+            }
+            atualizarTelaMxrf(preco);
+        }
+
+        /**
+         * Orquestra a atualização do MXRF11 com fallbacks de CORS.
+         */
+        async function atualizarCotacaoMxrf() {
             try {
-                await buscarBinanceRest();
-            } catch (erroBinance) {
-                iniciarBinanceWebSocket();
+                await buscarMxrfBrapi();
+            } catch (erroBrapi) {
                 try {
-                    await buscarCoinGecko();
-                } catch (erroGecko) {
-                    // Mantém o último valor válido ou "..." em caso de falha total de rede
+                    await buscarMxrfYahooComProxy('https://api.allorigins.win/raw?url=');
+                } catch (erroAllOrigins) {
+                    try {
+                        await buscarMxrfYahooComProxy('https://corsproxy.io/?');
+                    } catch (erroCorsProxy) {
+                        // Mantém o último valor válido ou "..." em caso de falha total
+                    }
                 }
             }
         }
 
-        // Primeira busca imediata e atualização automática a cada 3 segundos
+        // Primeira busca imediata e atualização automática
         atualizarCotacoes();
         setInterval(atualizarCotacoes, 3000);
+
+        atualizarCotacaoMxrf();
+        setInterval(atualizarCotacaoMxrf, 30000);
     </script>
 </body>
 </html>
