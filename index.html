@@ -6,20 +6,17 @@
     <title>Cotações</title>
 </head>
 <body>
-    <!-- Exibição pura apenas com os quatro ativos solicitados -->
     <div>ZEC/USDT: <span id="zec">...</span></div>
     <div>BTC/USDT: <span id="btc">...</span></div>
     <div>USDT/BRL: <span id="brl">...</span></div>
     <div>MXRF11: R$ <span id="mxrf">...</span></div>
 
     <script>
-        // Referências aos elementos de texto
         const elZec = document.getElementById('zec');
         const elBtc = document.getElementById('btc');
         const elBrl = document.getElementById('brl');
         const elMxrf = document.getElementById('mxrf');
 
-        // Formatadores numéricos no padrão pt-BR
         const formatUsdt = new Intl.NumberFormat('pt-BR', {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
@@ -35,182 +32,200 @@
             maximumFractionDigits: 2
         });
 
-        const formatBrl = new Intl.NumberFormat('pt-BR', {
-            minimumFractionDigits: 4,
-            maximumFractionDigits: 4
-        });
-
-        // Estado para controlar conexão WebSocket de fallback
+        // Controle de WebSocket para atualização instantânea de cripto
+        const wsUrls = [
+            'wss://data-stream.binance.vision/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker',
+            'wss://stream.binance.com:9443/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker'
+        ];
+        let wsIndex = 0;
         let ws = null;
-        let wsAtivo = false;
+        let lastWsUpdate = 0;
+        let wsReconnectTimer = null;
 
         /**
-         * Atualiza os valores na tela aplicando a formatação adequada.
-         * @param {number|null} zec - Preço de ZEC/USDT
-         * @param {number|null} btc - Preço de BTC/USDT
-         * @param {number|null} brl - Preço de USDT/BRL
+         * Executa fetch com AbortController para evitar travamentos por timeout.
          */
-        function atualizarTela(zec, btc, brl) {
-            if (zec !== null && !isNaN(zec)) {
+        async function fetchComTimeout(url, timeoutMs) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                const resposta = await fetch(url, {
+                    cache: 'no-store',
+                    signal: controller.signal
+                });
+                if (!resposta.ok) {
+                    throw new Error('HTTP ' + resposta.status);
+                }
+                return await resposta.json();
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        /**
+         * Atualiza os valores das criptomoedas na tela.
+         */
+        function atualizarTelaCripto(zec, btc, brl) {
+            if (Number.isFinite(zec) && zec > 0) {
                 elZec.textContent = formatUsdt.format(zec);
             }
-            if (btc !== null && !isNaN(btc)) {
+            if (Number.isFinite(btc) && btc > 0) {
                 elBtc.textContent = formatUsdt.format(btc);
             }
-            if (brl !== null && !isNaN(brl)) {
+            if (Number.isFinite(brl) && brl > 0) {
                 elBrl.textContent = formatBrl.format(brl);
             }
         }
 
         /**
-         * Busca principal via API REST pública da Binance.
+         * Conecta ao WebSocket da Binance com reconexão automática e alternância de endpoint.
          */
-        async function buscarBinanceRest() {
-            const url = 'https://api.binance.com/api/v3/ticker/price?symbols=%5B%22ZECUSDT%22,%22BTCUSDT%22,%22USDTBRL%22%5D';
-            const resposta = await fetch(url);
-            if (!resposta.ok) {
-                throw new Error('Falha na API REST da Binance');
-            }
-            const dados = await resposta.json();
-            let zec = null, btc = null, brl = null;
-
-            for (const item of dados) {
-                if (item.symbol === 'ZECUSDT') zec = parseFloat(item.price);
-                if (item.symbol === 'BTCUSDT') btc = parseFloat(item.price);
-                if (item.symbol === 'USDTBRL') brl = parseFloat(item.price);
+        function conectarWebSocket() {
+            if (wsReconnectTimer) {
+                clearTimeout(wsReconnectTimer);
+                wsReconnectTimer = null;
             }
 
-            atualizarTela(zec, btc, brl);
-        }
-
-        /**
-         * Fallback via API pública da CoinGecko caso a Binance REST falhe.
-         */
-        async function buscarCoinGecko() {
-            const url = 'https://api.coingecko.com/api/v3/simple/price?ids=zcash,bitcoin,tether&vs_currencies=usd,brl';
-            const resposta = await fetch(url);
-            if (!resposta.ok) {
-                throw new Error('Falha na API da CoinGecko');
-            }
-            const dados = await resposta.json();
-            const zec = dados.zcash ? parseFloat(dados.zcash.usd) : null;
-            const btc = dados.bitcoin ? parseFloat(dados.bitcoin.usd) : null;
-            const brl = dados.tether ? parseFloat(dados.tether.brl) : null;
-
-            atualizarTela(zec, btc, brl);
-        }
-
-        /**
-         * Fallback via WebSocket da Binance caso as requisições REST sejam bloqueadas.
-         */
-        function iniciarBinanceWebSocket() {
-            if (wsAtivo) return;
             try {
-                wsAtivo = true;
-                ws = new WebSocket('wss://stream.binance.com:9443/stream?streams=zecusdt@ticker/btcusdt@ticker/usdtbrl@ticker');
+                if (ws) {
+                    ws.onclose = null;
+                    ws.onerror = null;
+                    ws.close();
+                }
+
+                const url = wsUrls[wsIndex % wsUrls.length];
+                ws = new WebSocket(url);
 
                 ws.onmessage = function (evento) {
                     try {
-                        const mensagem = JSON.parse(evento.data);
-                        const ticker = mensagem.data;
+                        const msg = JSON.parse(evento.data);
+                        const ticker = msg && msg.data ? msg.data : null;
                         if (!ticker || !ticker.s || !ticker.c) return;
 
                         const preco = parseFloat(ticker.c);
-                        if (ticker.s === 'ZECUSDT') atualizarTela(preco, null, null);
-                        if (ticker.s === 'BTCUSDT') atualizarTela(null, preco, null);
-                        if (ticker.s === 'USDTBRL') atualizarTela(null, null, preco);
+                        if (!Number.isFinite(preco) || preco <= 0) return;
+
+                        lastWsUpdate = Date.now();
+                        if (ticker.s === 'ZECUSDT') atualizarTelaCripto(preco, NaN, NaN);
+                        if (ticker.s === 'BTCUSDT') atualizarTelaCripto(NaN, preco, NaN);
+                        if (ticker.s === 'USDTBRL') atualizarTelaCripto(NaN, NaN, preco);
                     } catch (e) {
-                        // Ignora pacotes malformados
+                        // Ignora mensagens inválidas
                     }
                 };
 
                 ws.onerror = function () {
-                    wsAtivo = false;
+                    try { ws.close(); } catch (e) {}
                 };
 
                 ws.onclose = function () {
-                    wsAtivo = false;
+                    wsIndex = (wsIndex + 1) % wsUrls.length;
+                    wsReconnectTimer = setTimeout(conectarWebSocket, 1500);
                 };
-            } catch (erro) {
-                wsAtivo = false;
+            } catch (e) {
+                wsIndex = (wsIndex + 1) % wsUrls.length;
+                wsReconnectTimer = setTimeout(conectarWebSocket, 1500);
             }
         }
 
         /**
-         * Atualiza o valor de MXRF11 na tela.
-         * @param {number|null} valor - Preço do FII MXRF11 em BRL
+         * Busca preços de cripto via REST (corrida entre endpoints da Binance com fallback CoinGecko).
          */
-        function atualizarTelaMxrf(valor) {
-            if (valor !== null && !isNaN(valor)) {
-                elMxrf.textContent = formatMxrf.format(valor);
-            }
-        }
+        async function buscarCriptoRest() {
+            const binanceUrls = [
+                'https://data-api.binance.vision/api/v3/ticker/price?symbols=%5B%22ZECUSDT%22,%22BTCUSDT%22,%22USDTBRL%22%5D',
+                'https://api.binance.com/api/v3/ticker/price?symbols=%5B%22ZECUSDT%22,%22BTCUSDT%22,%22USDTBRL%22%5D'
+            ];
 
-        /**
-         * Busca principal do MXRF11 via Brapi.
-         */
-        async function buscarMxrfBrapi() {
-            const resposta = await fetch('https://brapi.dev/api/quote/MXRF11');
-            if (!resposta.ok) {
-                throw new Error('Falha na API Brapi');
-            }
-            const dados = await resposta.json();
-            const preco = dados && dados.results && dados.results[0]
-                ? parseFloat(dados.results[0].regularMarketPrice)
-                : NaN;
-
-            if (isNaN(preco)) {
-                throw new Error('Preço inválido na Brapi');
-            }
-            atualizarTelaMxrf(preco);
-        }
-
-        /**
-         * Fallback do MXRF11 via Yahoo Finance usando um proxy CORS.
-         * @param {string} proxyBase - Prefixo da URL do proxy CORS
-         */
-        async function buscarMxrfYahooComProxy(proxyBase) {
-            const yahooUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/MXRF11.SA';
-            const resposta = await fetch(proxyBase + encodeURIComponent(yahooUrl));
-            if (!resposta.ok) {
-                throw new Error('Falha no proxy CORS para Yahoo Finance');
-            }
-            const dados = await resposta.json();
-            const preco = dados && dados.chart && dados.chart.result && dados.chart.result[0] && dados.chart.result[0].meta
-                ? parseFloat(dados.chart.result[0].meta.regularMarketPrice)
-                : NaN;
-
-            if (isNaN(preco)) {
-                throw new Error('Preço inválido no Yahoo Finance');
-            }
-            atualizarTelaMxrf(preco);
-        }
-
-        /**
-         * Orquestra a atualização do MXRF11 com fallbacks de CORS.
-         */
-        async function atualizarCotacaoMxrf() {
             try {
-                await buscarMxrfBrapi();
-            } catch (erroBrapi) {
+                const dados = await Promise.any(
+                    binanceUrls.map(async (url) => {
+                        const json = await fetchComTimeout(url, 3000);
+                        if (!Array.isArray(json)) throw new Error('Resposta inválida');
+                        return json;
+                    })
+                );
+
+                let zec = NaN, btc = NaN, brl = NaN;
+                for (const item of dados) {
+                    if (item.symbol === 'ZECUSDT') zec = parseFloat(item.price);
+                    if (item.symbol === 'BTCUSDT') btc = parseFloat(item.price);
+                    if (item.symbol === 'USDTBRL') brl = parseFloat(item.price);
+                }
+                atualizarTelaCripto(zec, btc, brl);
+            } catch (erroBinance) {
+                // Fallback para CoinGecko caso ambos os endpoints da Binance falhem
                 try {
-                    await buscarMxrfYahooComProxy('https://api.allorigins.win/raw?url=');
-                } catch (erroAllOrigins) {
-                    try {
-                        await buscarMxrfYahooComProxy('https://corsproxy.io/?');
-                    } catch (erroCorsProxy) {
-                        // Mantém o último valor válido ou "..." em caso de falha total
-                    }
+                    const cgUrl = 'https://api.coingecko.com/api/v3/simple/price?ids=zcash,bitcoin,tether&vs_currencies=usd,brl';
+                    const dados = await fetchComTimeout(cgUrl, 3000);
+                    const zec = dados.zcash ? parseFloat(dados.zcash.usd) : NaN;
+                    const btc = dados.bitcoin ? parseFloat(dados.bitcoin.usd) : NaN;
+                    const brl = dados.tether ? parseFloat(dados.tether.brl) : NaN;
+                    atualizarTelaCripto(zec, btc, brl);
+                } catch (erroCg) {
+                    // Mantém o último valor válido
                 }
             }
         }
 
-        // Primeira busca imediata e atualização automática
-        atualizarCotacoes();
-        setInterval(atualizarCotacoes, 3000);
+        /**
+         * Extrai regularMarketPrice de respostas da Brapi ou do Yahoo Finance.
+         */
+        function extrairPrecoMxrf(dados) {
+            let preco = NaN;
+            if (dados && dados.results && dados.results[0] && dados.results[0].regularMarketPrice != null) {
+                preco = parseFloat(dados.results[0].regularMarketPrice);
+            } else if (dados && dados.chart && dados.chart.result && dados.chart.result[0] && dados.chart.result[0].meta) {
+                preco = parseFloat(dados.chart.result[0].meta.regularMarketPrice);
+            }
+            if (!Number.isFinite(preco) || preco <= 0) {
+                throw new Error('Preço MXRF11 inválido');
+            }
+            return preco;
+        }
 
+        /**
+         * Busca MXRF11 correndo todas as fontes em paralelo com cache-busting e timeout de 5s.
+         */
+        async function atualizarCotacaoMxrf() {
+            const ts = Date.now();
+            const yahooUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/MXRF11.SA?_=' + ts;
+            const yahooEncoded = encodeURIComponent(yahooUrl);
+
+            const fontes = [
+                'https://brapi.dev/api/quote/MXRF11?_=' + ts,
+                'https://api.allorigins.win/raw?url=' + yahooEncoded,
+                'https://corsproxy.io/?url=' + yahooEncoded,
+                'https://api.codetabs.com/v1/proxy?quest=' + yahooEncoded
+            ];
+
+            try {
+                const preco = await Promise.any(
+                    fontes.map(async (url) => {
+                        const dados = await fetchComTimeout(url, 5000);
+                        return extrairPrecoMxrf(dados);
+                    })
+                );
+                elMxrf.textContent = formatMxrf.format(preco);
+            } catch (erro) {
+                // Mantém o último valor válido em caso de falha geral
+            }
+        }
+
+        // Inicialização imediata
+        conectarWebSocket();
+        buscarCriptoRest();
         atualizarCotacaoMxrf();
-        setInterval(atualizarCotacaoMxrf, 30000);
+
+        // Backup REST a cada 2s caso o WebSocket fique silencioso por mais de 3s
+        setInterval(() => {
+            if (Date.now() - lastWsUpdate > 3000) {
+                buscarCriptoRest();
+            }
+        }, 2000);
+
+        // Atualização do MXRF11 a cada 10s
+        setInterval(atualizarCotacaoMxrf, 10000);
     </script>
 </body>
 </html>
