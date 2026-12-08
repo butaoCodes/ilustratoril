@@ -1,315 +1,290 @@
-<!-- ... existing code ... -->
-        // Endpoints WebSocket da Binance para atualização instantânea das criptos e ouro (PAXG)
-        const wsUrls = [
-            'wss://data-stream.binance.vision/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker/paxgusdt@miniTicker',
-            'wss://stream.binance.com:9443/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker/paxgusdt@miniTicker'
-        ];
-        let wsIndex = 0;
-        let ws = null;
-        let lastWsUpdate = 0;
-        let wsReconnectTimer = null;
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Cotações</title>
+</head>
+<body>
+  <div>ZEC/USDT: <span id="zec">...</span></div>
+  <div>BTC/USDT: <span id="btc">...</span></div>
+  <div>USDT/BRL: R$ <span id="brl">...</span></div>
+  <div>MXRF11/BRL: R$ <span id="mxrf11">...</span></div>
+  <div>DEVA11/BRL: R$ <span id="deva11">...</span></div>
+  <div>TGAR11/BRL: R$ <span id="tgar11">...</span></div>
+  <div>XAU/USDT: <span id="xau">...</span></div>
+  <div>OTIS/USDT: <span id="otis">...</span></div>
+  <div>NVDA/USDT: <span id="nvda">...</span></div>
+  <div>AMD/USDT: <span id="amd">...</span></div>
 
-        // Mapa de configuração dos FIIs brasileiros e ações americanas
-        const ativosTradicionais = {
-            mxrf11: { tv: 'BMFBOVESPA:MXRF11', gf: 'MXRF11:BVMF', yf: 'MXRF11.SA', stooq: null },
-            deva11: { tv: 'BMFBOVESPA:DEVA11', gf: 'DEVA11:BVMF', yf: 'DEVA11.SA', stooq: null },
-            tgar11: { tv: 'BMFBOVESPA:TGAR11', gf: 'TGAR11:BVMF', yf: 'TGAR11.SA', stooq: null },
-            otis:   { tv: 'NYSE:OTIS',         gf: 'OTIS:NYSE',   yf: 'OTIS',      stooq: 'otis.us' },
-            nvda:   { tv: 'NASDAQ:NVDA',       gf: 'NVDA:NASDAQ', yf: 'NVDA',      stooq: 'nvda.us' },
-            amd:    { tv: 'NASDAQ:AMD',        gf: 'AMD:NASDAQ',  yf: 'AMD',       stooq: 'amd.us' }
+  <script>
+    const formatador = new Intl.NumberFormat('pt-BR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+
+    const elementos = {
+      zec: document.getElementById('zec'),
+      btc: document.getElementById('btc'),
+      brl: document.getElementById('brl'),
+      mxrf11: document.getElementById('mxrf11'),
+      deva11: document.getElementById('deva11'),
+      tgar11: document.getElementById('tgar11'),
+      xau: document.getElementById('xau'),
+      otis: document.getElementById('otis'),
+      nvda: document.getElementById('nvda'),
+      amd: document.getElementById('amd')
+    };
+
+    const wsUrls = [
+      'wss://data-stream.binance.vision/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker/paxgusdt@miniTicker',
+      'wss://stream.binance.com:9443/stream?streams=zecusdt@miniTicker/btcusdt@miniTicker/usdtbrl@miniTicker/paxgusdt@miniTicker'
+    ];
+
+    let wsIndex = 0;
+    let ws = null;
+    let lastWsUpdate = 0;
+    let wsReconnectTimer = null;
+    let atualizandoTradicionais = false;
+
+    const ativosTradicionais = {
+      mxrf11: { tv: 'BMFBOVESPA:MXRF11', gf: 'MXRF11:BVMF', yf: 'MXRF11.SA', stooq: null },
+      deva11: { tv: 'BMFBOVESPA:DEVA11', gf: 'DEVA11:BVMF', yf: 'DEVA11.SA', stooq: null },
+      tgar11: { tv: 'BMFBOVESPA:TGAR11', gf: 'TGAR11:BVMF', yf: 'TGAR11.SA', stooq: null },
+      otis: { tv: 'NYSE:OTIS', gf: 'OTIS:NYSE', yf: 'OTIS', stooq: 'otis.us' },
+      nvda: { tv: 'NASDAQ:NVDA', gf: 'NVDA:NASDAQ', yf: 'NVDA', stooq: 'nvda.us' },
+      amd: { tv: 'NASDAQ:AMD', gf: 'AMD:NASDAQ', yf: 'AMD', stooq: 'amd.us' }
+    };
+
+    async function fetchComTimeout(url, opcoes = {}, timeoutMs = 5000, comoTexto = false) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resposta = await fetch(url, { cache: 'no-store', ...opcoes, signal: controller.signal });
+        if (!resposta.ok) throw new Error('HTTP ' + resposta.status);
+        return comoTexto ? await resposta.text() : await resposta.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function definirValor(chave, preco) {
+      if (Number.isFinite(preco) && preco > 0 && elementos[chave]) {
+        elementos[chave].textContent = formatador.format(preco);
+        return true;
+      }
+      return false;
+    }
+
+    function conectarWebSocket() {
+      if (wsReconnectTimer) {
+        clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = null;
+      }
+      try {
+        if (ws) {
+          ws.onclose = null;
+          ws.onerror = null;
+          ws.close();
+        }
+        const url = wsUrls[wsIndex % wsUrls.length];
+        ws = new WebSocket(url);
+
+        ws.onmessage = function (evento) {
+          try {
+            const msg = JSON.parse(evento.data);
+            const ticker = msg && msg.data ? msg.data : null;
+            if (!ticker || !ticker.s || !ticker.c) return;
+            const preco = parseFloat(ticker.c);
+            if (!Number.isFinite(preco) || preco <= 0) return;
+
+            lastWsUpdate = Date.now();
+            if (ticker.s === 'ZECUSDT') definirValor('zec', preco);
+            if (ticker.s === 'BTCUSDT') definirValor('btc', preco);
+            if (ticker.s === 'USDTBRL') definirValor('brl', preco);
+            if (ticker.s === 'PAXGUSDT') definirValor('xau', preco);
+          } catch (e) {}
         };
 
-        /**
-         * Executa fetch retornando texto ou JSON com AbortController para evitar travamentos.
-         */
-        async function fetchComTimeout(url, opcoes = {}, timeoutMs = 6000, comoTexto = false) {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), timeoutMs);
-            try {
-                const resposta = await fetch(url, {
-                    cache: 'no-store',
-                    ...opcoes,
-                    signal: controller.signal
-                });
-                if (!resposta.ok) {
-                    throw new Error('HTTP ' + resposta.status);
-                }
-                return comoTexto ? await resposta.text() : await resposta.json();
-            } finally {
-                clearTimeout(timer);
-            }
+        ws.onerror = function () {
+          try { ws.close(); } catch (e) {}
+        };
+
+        ws.onclose = function () {
+          wsIndex = (wsIndex + 1) % wsUrls.length;
+          wsReconnectTimer = setTimeout(conectarWebSocket, 1500);
+        };
+      } catch (e) {
+        wsIndex = (wsIndex + 1) % wsUrls.length;
+        wsReconnectTimer = setTimeout(conectarWebSocket, 1500);
+      }
+    }
+
+    async function buscarCriptoRest() {
+      const symbolsParam = encodeURIComponent('["ZECUSDT","BTCUSDT","USDTBRL","PAXGUSDT"]');
+      const binanceUrls = [
+        'https://data-api.binance.vision/api/v3/ticker/price?symbols=' + symbolsParam,
+        'https://api.binance.com/api/v3/ticker/price?symbols=' + symbolsParam
+      ];
+
+      try {
+        const dados = await Promise.any(
+          binanceUrls.map(async (url) => {
+            const json = await fetchComTimeout(url, {}, 3000);
+            if (!Array.isArray(json)) throw new Error('Resposta inválida');
+            return json;
+          })
+        );
+        for (const item of dados) {
+          if (item.symbol === 'ZECUSDT') definirValor('zec', parseFloat(item.price));
+          if (item.symbol === 'BTCUSDT') definirValor('btc', parseFloat(item.price));
+          if (item.symbol === 'USDTBRL') definirValor('brl', parseFloat(item.price));
+          if (item.symbol === 'PAXGUSDT') definirValor('xau', parseFloat(item.price));
+        }
+      } catch (erroBinance) {
+        try {
+          const cgUrl = 'https://api.coingecko.com/api/v3/simple/price?ids=zcash,bitcoin,tether,pax-gold&vs_currencies=usd,brl';
+          const dados = await fetchComTimeout(cgUrl, {}, 3000);
+          if (dados.zcash) definirValor('zec', parseFloat(dados.zcash.usd));
+          if (dados.bitcoin) definirValor('btc', parseFloat(dados.bitcoin.usd));
+          if (dados.tether) definirValor('brl', parseFloat(dados.tether.brl));
+          if (dados['pax-gold']) definirValor('xau', parseFloat(dados['pax-gold'].usd));
+        } catch (erroCg) {}
+      }
+    }
+
+    async function buscarTradingView(endpoint, tickers) {
+      const payload = JSON.stringify({ symbols: { tickers }, columns: ['close'] });
+      const dados = await fetchComTimeout(endpoint, { method: 'POST', body: payload }, 5000);
+      const resultados = {};
+      if (dados && Array.isArray(dados.data)) {
+        for (const item of dados.data) {
+          if (item && item.s && Array.isArray(item.d) && Number.isFinite(item.d[0]) && item.d[0] > 0) {
+            resultados[item.s] = item.d[0];
+          }
+        }
+      }
+      return resultados;
+    }
+
+    async function fetchViaProxy(urlAlvo, incluirCorsProxy = true) {
+      const encoded = encodeURIComponent(urlAlvo);
+      const tentativas = [
+        async () => {
+          const json = await fetchComTimeout('https://api.allorigins.win/get?url=' + encoded, {}, 5000);
+          if (!json || typeof json.contents !== 'string') throw new Error('AllOrigins vazio');
+          return json.contents;
+        },
+        async () => {
+          const texto = await fetchComTimeout('https://api.codetabs.com/v1/proxy?quest=' + encoded, {}, 5000, true);
+          if (!texto) throw new Error('CodeTabs vazio');
+          return texto;
+        }
+      ];
+      if (incluirCorsProxy) {
+        tentativas.push(async () => {
+          const texto = await fetchComTimeout('https://corsproxy.io/?url=' + encoded, {}, 5000, true);
+          if (!texto) throw new Error('CorsProxy vazio');
+          return texto;
+        });
+      }
+      return await Promise.any(tentativas.map((fn) => fn()));
+    }
+
+    async function buscarGoogleFinance(simboloGf) {
+      const html = await fetchViaProxy('https://www.google.com/finance/quote/' + simboloGf, true);
+      const match = html.match(/data-last-price="([0-9.]+)"/);
+      if (!match) throw new Error('Preço não encontrado');
+      const preco = parseFloat(match[1]);
+      if (!Number.isFinite(preco) || preco <= 0) throw new Error('Preço inválido');
+      return preco;
+    }
+
+    async function buscarYahooFinance(simboloYf) {
+      const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(simboloYf) + '?interval=1d&range=1d';
+      const texto = await fetchViaProxy(url, false);
+      const dados = JSON.parse(texto);
+      const preco = dados && dados.chart && dados.chart.result && dados.chart.result[0] && dados.chart.result[0].meta
+        ? parseFloat(dados.chart.result[0].meta.regularMarketPrice)
+        : NaN;
+      if (!Number.isFinite(preco) || preco <= 0) throw new Error('Preço inválido');
+      return preco;
+    }
+
+    async function buscarStooq(simboloStooq) {
+      const url = 'https://stooq.com/q/l/?s=' + encodeURIComponent(simboloStooq) + '&f=sd2t2ohlcv&h&e=csv';
+      const json = await fetchComTimeout('https://api.allorigins.win/get?url=' + encodeURIComponent(url), {}, 5000);
+      if (!json || typeof json.contents !== 'string') throw new Error('Stooq vazio');
+      const linhas = json.contents.trim().split(/\r?\n/);
+      if (linhas.length < 2) throw new Error('CSV inválido');
+      const colunas = linhas[1].split(',');
+      const preco = parseFloat(colunas[6]);
+      if (!Number.isFinite(preco) || preco <= 0) throw new Error('Preço inválido');
+      return preco;
+    }
+
+    async function buscarFallbackAtivo(chave) {
+      const cfg = ativosTradicionais[chave];
+      try {
+        const preco = await buscarGoogleFinance(cfg.gf);
+        if (definirValor(chave, preco)) return;
+      } catch (e) {}
+      try {
+        const preco = await buscarYahooFinance(cfg.yf);
+        if (definirValor(chave, preco)) return;
+      } catch (e) {}
+      if (cfg.stooq) {
+        try {
+          const preco = await buscarStooq(cfg.stooq);
+          definirValor(chave, preco);
+        } catch (e) {}
+      }
+    }
+
+    async function atualizarMercadosTradicionais() {
+      if (atualizandoTradicionais) return;
+      atualizandoTradicionais = true;
+      try {
+        const atualizados = new Set();
+        const [resBr, resUs] = await Promise.allSettled([
+          buscarTradingView('https://scanner.tradingview.com/brazil/scan', [
+            'BMFBOVESPA:MXRF11', 'BMFBOVESPA:DEVA11', 'BMFBOVESPA:TGAR11'
+          ]),
+          buscarTradingView('https://scanner.tradingview.com/america/scan', [
+            'NYSE:OTIS', 'NASDAQ:NVDA', 'NASDAQ:AMD'
+          ])
+        ]);
+
+        const mapaTv = {
+          ...(resBr.status === 'fulfilled' ? resBr.value : {}),
+          ...(resUs.status === 'fulfilled' ? resUs.value : {})
+        };
+
+        for (const [chave, cfg] of Object.entries(ativosTradicionais)) {
+          if (mapaTv[cfg.tv] && definirValor(chave, mapaTv[cfg.tv])) {
+            atualizados.add(chave);
+          }
         }
 
-        /**
-         * Atualiza o texto de um ativo na tela caso o valor seja válido (nunca volta para "...").
-         */
-        function definirValor(chave, preco) {
-            if (Number.isFinite(preco) && preco > 0 && elementos[chave]) {
-                elementos[chave].textContent = formatador.format(preco);
-                return true;
-            }
-            return false;
+        const pendentes = Object.keys(ativosTradicionais).filter((chave) => !atualizados.has(chave));
+        if (pendentes.length > 0) {
+          await Promise.allSettled(pendentes.map((chave) => buscarFallbackAtivo(chave)));
         }
+      } finally {
+        atualizandoTradicionais = false;
+      }
+    }
 
-        /**
-         * Conecta ao WebSocket da Binance com reconexão automática e fallback.
-         */
-        function conectarWebSocket() {
-            if (wsReconnectTimer) {
-                clearTimeout(wsReconnectTimer);
-                wsReconnectTimer = null;
-            }
+    conectarWebSocket();
+    buscarCriptoRest();
+    atualizarMercadosTradicionais();
 
-            try {
-                if (ws) {
-                    ws.onclose = null;
-                    ws.onerror = null;
-                    ws.close();
-                }
-
-                const url = wsUrls[wsIndex % wsUrls.length];
-                ws = new WebSocket(url);
-
-                ws.onmessage = function (evento) {
-                    try {
-                        const msg = JSON.parse(evento.data);
-                        const ticker = msg && msg.data ? msg.data : null;
-                        if (!ticker || !ticker.s || !ticker.c) return;
-
-                        const preco = parseFloat(ticker.c);
-                        if (!Number.isFinite(preco) || preco <= 0) return;
-
-                        lastWsUpdate = Date.now();
-                        if (ticker.s === 'ZECUSDT') definirValor('zec', preco);
-                        if (ticker.s === 'BTCUSDT') definirValor('btc', preco);
-                        if (ticker.s === 'USDTBRL') definirValor('brl', preco);
-                        if (ticker.s === 'PAXGUSDT') definirValor('xau', preco);
-                    } catch (e) {
-                        // Ignora mensagens inválidas
-                    }
-                };
-
-                ws.onerror = function () {
-                    try { ws.close(); } catch (e) {}
-                };
-
-                ws.onclose = function () {
-                    wsIndex = (wsIndex + 1) % wsUrls.length;
-                    wsReconnectTimer = setTimeout(conectarWebSocket, 1500);
-                };
-            } catch (e) {
-                wsIndex = (wsIndex + 1) % wsUrls.length;
-                wsReconnectTimer = setTimeout(conectarWebSocket, 1500);
-            }
-        }
-
-        /**
-         * Busca ZEC/USDT, BTC/USDT, USDT/BRL e XAU/USDT (PAXGUSDT) via REST.
-         */
-        async function buscarCriptoRest() {
-            const symbolsParam = encodeURIComponent('["ZECUSDT","BTCUSDT","USDTBRL","PAXGUSDT"]');
-            const binanceUrls = [
-                'https://data-api.binance.vision/api/v3/ticker/price?symbols=' + symbolsParam,
-                'https://api.binance.com/api/v3/ticker/price?symbols=' + symbolsParam
-            ];
-
-            try {
-                const dados = await Promise.any(
-                    binanceUrls.map(async (url) => {
-                        const json = await fetchComTimeout(url, {}, 3000);
-                        if (!Array.isArray(json)) throw new Error('Resposta inválida');
-                        return json;
-                    })
-                );
-
-                for (const item of dados) {
-                    if (item.symbol === 'ZECUSDT') definirValor('zec', parseFloat(item.price));
-                    if (item.symbol === 'BTCUSDT') definirValor('btc', parseFloat(item.price));
-                    if (item.symbol === 'USDTBRL') definirValor('brl', parseFloat(item.price));
-                    if (item.symbol === 'PAXGUSDT') definirValor('xau', parseFloat(item.price));
-                }
-            } catch (erroBinance) {
-                try {
-                    const cgUrl = 'https://api.coingecko.com/api/v3/simple/price?ids=zcash,bitcoin,tether,pax-gold&vs_currencies=usd,brl';
-                    const dados = await fetchComTimeout(cgUrl, {}, 3000);
-                    if (dados.zcash) definirValor('zec', parseFloat(dados.zcash.usd));
-                    if (dados.bitcoin) definirValor('btc', parseFloat(dados.bitcoin.usd));
-                    if (dados.tether) definirValor('brl', parseFloat(dados.tether.brl));
-                    if (dados['pax-gold']) definirValor('xau', parseFloat(dados['pax-gold'].usd));
-                } catch (erroCg) {
-                    // Mantém o último valor válido
-                }
-            }
-        }
-
-        /**
-         * Fonte primária: TradingView Scanner API (POST sem headers customizados para evitar preflight CORS).
-         */
-        async function buscarTradingView(endpoint, tickers) {
-            const payload = JSON.stringify({
-                symbols: { tickers },
-                columns: ['close']
-            });
-            const dados = await fetchComTimeout(endpoint, {
-                method: 'POST',
-                body: payload
-            }, 6000);
-
-            const resultados = {};
-            if (dados && Array.isArray(dados.data)) {
-                for (const item of dados.data) {
-                    if (item && item.s && Array.isArray(item.d) && Number.isFinite(item.d[0]) && item.d[0] > 0) {
-                        resultados[item.s] = item.d[0];
-                    }
-                }
-            }
-            return resultados;
-        }
-
-        /**
-         * Busca conteúdo textual de uma URL passando por proxies CORS públicos.
-         */
-        async function fetchViaProxy(urlAlvo, incluirCorsProxy = true) {
-            const encoded = encodeURIComponent(urlAlvo);
-            const tentativas = [
-                async () => {
-                    const json = await fetchComTimeout('https://api.allorigins.win/get?url=' + encoded, {}, 6000);
-                    if (!json || typeof json.contents !== 'string') throw new Error('AllOrigins vazio');
-                    return json.contents;
-                },
-                async () => {
-                    const texto = await fetchComTimeout('https://api.codetabs.com/v1/proxy?quest=' + encoded, {}, 6000, true);
-                    if (!texto) throw new Error('CodeTabs vazio');
-                    return texto;
-                }
-            ];
-
-            if (incluirCorsProxy) {
-                tentativas.push(async () => {
-                    const texto = await fetchComTimeout('https://corsproxy.io/?url=' + encoded, {}, 6000, true);
-                    if (!texto) throw new Error('CorsProxy vazio');
-                    return texto;
-                });
-            }
-
-            return await Promise.any(tentativas.map((fn) => fn()));
-        }
-
-        /**
-         * Fallback 1: Google Finance HTML (extrai data-last-price).
-         */
-        async function buscarGoogleFinance(simboloGf) {
-            const html = await fetchViaProxy('https://www.google.com/finance/quote/' + simboloGf, true);
-            const match = html.match(/data-last-price="([0-9.]+)"/);
-            if (!match) throw new Error('Preço não encontrado no Google Finance');
-            const preco = parseFloat(match[1]);
-            if (!Number.isFinite(preco) || preco <= 0) throw new Error('Preço inválido');
-            return preco;
-        }
-
-        /**
-         * Fallback 2: Yahoo Finance chart API.
-         */
-        async function buscarYahooFinance(simboloYf) {
-            const url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(simboloYf) + '?interval=1d&range=1d';
-            const texto = await fetchViaProxy(url, false);
-            const dados = JSON.parse(texto);
-            const preco = dados && dados.chart && dados.chart.result && dados.chart.result[0] && dados.chart.result[0].meta
-                ? parseFloat(dados.chart.result[0].meta.regularMarketPrice)
-                : NaN;
-            if (!Number.isFinite(preco) || preco <= 0) throw new Error('Preço inválido no Yahoo');
-            return preco;
-        }
-
-        /**
-         * Fallback 3 (apenas ações US): Stooq CSV via AllOrigins.
-         */
-        async function buscarStooq(simboloStooq) {
-            const url = 'https://stooq.com/q/l/?s=' + encodeURIComponent(simboloStooq) + '&f=sd2t2ohlcv&h&e=csv';
-            const json = await fetchComTimeout('https://api.allorigins.win/get?url=' + encodeURIComponent(url), {}, 6000);
-            if (!json || typeof json.contents !== 'string') throw new Error('Stooq vazio');
-            const linhas = json.contents.trim().split(/\r?\n/);
-            if (linhas.length < 2) throw new Error('CSV inválido');
-            const colunas = linhas[1].split(',');
-            const preco = parseFloat(colunas[6]); // Coluna Close
-            if (!Number.isFinite(preco) || preco <= 0) throw new Error('Preço inválido no Stooq');
-            return preco;
-        }
-
-        /**
-         * Executa os fallbacks em cascata apenas para um ticker que falhou no TradingView.
-         */
-        async function buscarFallbackAtivo(chave) {
-            const cfg = ativosTradicionais[chave];
-            try {
-                const preco = await buscarGoogleFinance(cfg.gf);
-                if (definirValor(chave, preco)) return;
-            } catch (e) {}
-
-            try {
-                const preco = await buscarYahooFinance(cfg.yf);
-                if (definirValor(chave, preco)) return;
-            } catch (e) {}
-
-            if (cfg.stooq) {
-                try {
-                    const preco = await buscarStooq(cfg.stooq);
-                    definirValor(chave, preco);
-                } catch (e) {}
-            }
-        }
-
-        /**
-         * Atualiza FIIs e ações US via TradingView em lote e aciona fallback apenas para os que faltarem.
-         */
-        async function atualizarMercadosTradicionais() {
-            const atualizados = new Set();
-
-            const [resBr, resUs] = await Promise.allSettled([
-                buscarTradingView('https://scanner.tradingview.com/brazil/scan', [
-                    'BMFBOVESPA:MXRF11',
-                    'BMFBOVESPA:DEVA11',
-                    'BMFBOVESPA:TGAR11'
-                ]),
-                buscarTradingView('https://scanner.tradingview.com/america/scan', [
-                    'NYSE:OTIS',
-                    'NASDAQ:NVDA',
-                    'NASDAQ:AMD'
-                ])
-            ]);
-
-            const mapaTv = {
-                ...(resBr.status === 'fulfilled' ? resBr.value : {}),
-                ...(resUs.status === 'fulfilled' ? resUs.value : {})
-            };
-
-            for (const [chave, cfg] of Object.entries(ativosTradicionais)) {
-                if (mapaTv[cfg.tv] && definirValor(chave, mapaTv[cfg.tv])) {
-                    atualizados.add(chave);
-                }
-            }
-
-            // Dispara fallbacks somente para ativos que não retornaram valor válido no TradingView
-            const pendentes = Object.keys(ativosTradicionais).filter((chave) => !atualizados.has(chave));
-            if (pendentes.length > 0) {
-                await Promise.allSettled(pendentes.map((chave) => buscarFallbackAtivo(chave)));
-            }
-        }
-
-        // Inicialização imediata
-        conectarWebSocket();
+    setInterval(() => {
+      if (Date.now() - lastWsUpdate > 3000) {
         buscarCriptoRest();
-        atualizarMercadosTradicionais();
+      }
+    }, 3000);
 
-        // Backup REST a cada 3s caso o WebSocket fique silencioso por mais de 3s
-        setInterval(() => {
-            if (Date.now() - lastWsUpdate > 3000) {
-                buscarCriptoRest();
-            }
-        }, 3000);
-
-        // Atualização de FIIs e Ações US a cada 15s
-        setInterval(atualizarMercadosTradicionais, 15000);
-    </script>
+    setInterval(atualizarMercadosTradicionais, 5000);
+  </script>
 </body>
 </html>
